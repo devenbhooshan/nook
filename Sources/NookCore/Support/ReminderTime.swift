@@ -139,6 +139,9 @@ public enum ReminderTime {
         if !mentionsTime(input), let morning = atMorning(date, calendar: calendar) { date = morning }
         // "3pm" after 3pm means tomorrow.
         if date <= now, !mentionsDay(input), let tomorrow = calendar.date(byAdding: .day, value: 1, to: date) { date = tomorrow }
+        // "december 5" on 27 December means next year's.
+        if date <= now, mentionsMonth(input), input.range(of: #"\b\d{4}\b"#, options: .regularExpression) == nil,
+           let nextYear = calendar.date(byAdding: .year, value: 1, to: date) { date = nextYear }
         return date > now ? date : nil
     }
 
@@ -151,6 +154,10 @@ public enum ReminderTime {
 
     private static func mentionsTime(_ input: String) -> Bool {
         input.range(of: #"\d\s*(am|pm|a\.m\.|p\.m\.)|\d:\d|\bnoon\b|\bmidnight\b|\bmorning\b|\bevening\b|\bnight\b|\bafternoon\b"#, options: .regularExpression) != nil
+    }
+
+    private static func mentionsMonth(_ input: String) -> Bool {
+        input.range(of: #"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)"#, options: .regularExpression) != nil
     }
 
     private static func mentionsDay(_ input: String) -> Bool {

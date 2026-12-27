@@ -17,42 +17,50 @@ final class CalendarModel: ObservableObject {
 
     private var range: (start: Date, end: Date)?
     private var fetchedAt: Date?
+    /// The days the fetch under way covers, if one is.
+    private var fetching: (start: Date, end: Date)?
     private var generation = 0
 
-    /// How long fetched events count as current.
-    private static let freshFor: TimeInterval = 5 * 60
-
     /// Fetches the weeks around `day` unless they're already here and recent.
-    func refresh(around day: Date = Date(), force: Bool = false) {
+    /// - Parameters:
+    ///   - maxAge: How old what's here may be. Moving around reuses it for minutes; a sync round wants it fresh.
+    ///   - quietly: No spinner, for refreshes nobody asked for (after a sync round).
+    func refresh(around day: Date = Date(), force: Bool = false, maxAge: TimeInterval = CalendarFreshness.browsing, quietly: Bool = false) {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: day)
         // Enough around the day for the month it's in, shown as up to six weeks.
         guard let needStart = calendar.date(byAdding: .day, value: -37, to: today),
               let needEnd = calendar.date(byAdding: .day, value: 42, to: today) else { return }
-        if !force, let range, let fetchedAt, Date().timeIntervalSince(fetchedAt) < Self.freshFor,
-           range.start <= needStart, range.end >= needEnd {
-            return
+        let need = (start: needStart, end: needEnd)
+        if !force {
+            guard CalendarFreshness.needsFetch(have: range, fetchedAt: fetchedAt, need: need, maxAge: maxAge) else { return }
+            // A fetch already under way covers these days: its answer is as fresh as this one's would be.
+            if let fetching, fetching.start <= needStart, fetching.end >= needEnd { return }
         }
         guard let start = calendar.date(byAdding: .day, value: -42, to: today),
               let end = calendar.date(byAdding: .day, value: 56, to: today) else { return }
         let sources = makeSources()
         generation += 1
         let current = generation
-        isLoading = true
+        fetching = (start, end)
+        if !quietly { isLoading = true }
         Task {
             let result = await CalendarSync.run(sources: sources, from: start, to: end)
             // A newer fetch (another day, say) has started; its answer wins.
             guard current == generation else { return }
             // Accounts that couldn't be reached keep what they had.
             let kept = events.filter { result.failed.contains($0.account) }
-            events = CalendarSync.merged(result.events + kept)
+            let merged = CalendarSync.merged(result.events + kept)
             var access = result.access
             for account in result.failed { access[account] = self.access[account] }
-            self.access = access
+            // Every sync round refetches: redraw only when something changed.
+            if merged != events { events = merged }
+            if access != self.access { self.access = access }
             range = (start, end)
             fetchedAt = Date()
-            loaded = true
-            isLoading = false
+            fetching = nil
+            if !loaded { loaded = true }
+            if isLoading { isLoading = false }
         }
     }
 

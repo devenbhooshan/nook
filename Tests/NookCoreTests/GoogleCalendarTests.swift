@@ -151,4 +151,44 @@ struct GoogleCalendarTests {
     @Test func asksForTheCalendarAtSignIn() {
         #expect(GoogleOAuth.scopes.contains("https://www.googleapis.com/auth/calendar.readonly"))
     }
+
+    /// An all-day event added in Google Calendar a minute after Nook fetched the week used to wait out the five
+    /// minutes Nook keeps its events. The next sync round fetches again, so it shows within one round.
+    @Test func aSyncRoundFetchesTheCalendarAgain() {
+        let fetchedAt = Date(timeIntervalSince1970: 1_798_000_000)
+        let have = (start: fetchedAt.addingTimeInterval(-42 * 86400), end: fetchedAt.addingTimeInterval(56 * 86400))
+        let need = (start: fetchedAt.addingTimeInterval(-37 * 86400), end: fetchedAt.addingTimeInterval(42 * 86400))
+        let aMinuteLater = fetchedAt.addingTimeInterval(60)
+        // Paging around the calendar reuses what's here...
+        #expect(!CalendarFreshness.needsFetch(have: have, fetchedAt: fetchedAt, need: need, maxAge: CalendarFreshness.browsing, now: aMinuteLater))
+        // ...but a sync round asks Google again.
+        #expect(CalendarFreshness.needsFetch(have: have, fetchedAt: fetchedAt, need: need, maxAge: CalendarFreshness.afterSync, now: aMinuteLater))
+        // Without repeating a fetch that moving around started a moment ago.
+        #expect(!CalendarFreshness.needsFetch(have: have, fetchedAt: fetchedAt, need: need, maxAge: CalendarFreshness.afterSync, now: fetchedAt.addingTimeInterval(2)))
+        // Sync rounds are 30 s apart: each one is past the after-sync age.
+        #expect(CalendarFreshness.afterSync < 30)
+        // Days outside what was fetched, and nothing fetched yet, always fetch.
+        let later = (start: need.start.addingTimeInterval(30 * 86400), end: need.end.addingTimeInterval(30 * 86400))
+        #expect(CalendarFreshness.needsFetch(have: have, fetchedAt: fetchedAt, need: later, maxAge: CalendarFreshness.browsing, now: aMinuteLater))
+        #expect(CalendarFreshness.needsFetch(have: nil, fetchedAt: nil, need: need, maxAge: CalendarFreshness.browsing, now: aMinuteLater))
+    }
+
+    @Test func anAllDayEventAddedInGoogleShowsOnTheNextFetch() async throws {
+        let (client, _) = calendar([
+            .init(200, #"{"items": [{"id": "me@example.com", "summary": "Me", "primary": true}]}"#),
+            .init(200, #"{"items": []}"#),
+            .init(200, #"{"items": [{"id": "me@example.com", "summary": "Me", "primary": true}]}"#),
+            .init(200, #"{"items": [{"id": "d1", "summary": "Off", "start": {"date": "2026-12-27"}, "end": {"date": "2026-12-28"}}]}"#),
+        ])
+        let start = Date(timeIntervalSince1970: 1_797_000_000), end = Date(timeIntervalSince1970: 1_799_000_000)
+        let before = await CalendarSync.run(sources: [me: client], from: start, to: end)
+        #expect(before.events.isEmpty)
+        let after = await CalendarSync.run(sources: [me: client], from: start, to: end)
+        let event = try #require(after.events.first)
+        #expect(event.isAllDay && event.title == "Off")
+        let day = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 27)))
+        #expect(event.overlaps(dayStart: day))
+        // Something changed, so the calendar redraws; an unchanged answer leaves it alone.
+        #expect(after.events != before.events)
+    }
 }

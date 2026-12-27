@@ -321,6 +321,24 @@ private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
+/// When the events already fetched for the calendar have to be fetched again.
+public enum CalendarFreshness {
+    /// Moving around the calendar reuses what's here for five minutes, so paging between weeks is instant.
+    public static let browsing: TimeInterval = 5 * 60
+    /// After a mail sync round, events older than this are fetched again, since Google may have changes (an event
+    /// added in Google Calendar, say). Short enough that every sync round refetches; long enough not to repeat a
+    /// fetch that moving around started a moment ago.
+    public static let afterSync: TimeInterval = 10
+
+    /// Whether the days `need` must be fetched, given what was last fetched (`have`, at `fetchedAt`).
+    public static func needsFetch(
+        have: (start: Date, end: Date)?, fetchedAt: Date?, need: (start: Date, end: Date), maxAge: TimeInterval, now: Date = Date()
+    ) -> Bool {
+        guard let have, let fetchedAt else { return true }
+        return now.timeIntervalSince(fetchedAt) >= maxAge || have.start > need.start || have.end < need.end
+    }
+}
+
 /// Gathers every account's events for a stretch of days.
 public enum CalendarSync {
     public struct Result: Sendable, Equatable {

@@ -731,6 +731,9 @@ final class AppStore: ObservableObject {
             lastSynced = Date()
             loadAccounts(checkSignIns: !syncErrors.isEmpty || !signedOutAccounts.isEmpty)
             reload(inBackground: true)
+            // Google may have calendar changes too (an event added in Google Calendar, say): fetch them now rather
+            // than when the five minutes the calendar keeps its events run out.
+            calendar.refresh(around: calendarDay, maxAge: CalendarFreshness.afterSync, quietly: true)
             // New mail may answer a follow-up.
             wakeDueReminders()
             refreshPhotosIfDue()
@@ -804,6 +807,7 @@ final class AppStore: ObservableObject {
         do {
             let config = GoogleClientConfig(clientId: clientId, clientSecret: clientSecret)
             try config.save(to: secrets)
+            calendarSourceCache = nil
             if hasGoogleClient != config.isComplete { hasGoogleClient = config.isComplete }
         } catch {
             showToast(error.localizedDescription, isError: true)
@@ -828,7 +832,8 @@ final class AppStore: ObservableObject {
                 await sync.forget(result.email)
                 expiredSignIns.remove(result.email)
                 photosRefreshed = nil
-                // The new sign-in may have granted the calendar: fetch it again now.
+                // The new sign-in may have granted the calendar: fetch it again now, with the new tokens.
+                calendarSourceCache = nil
                 calendar.refresh(around: calendarDay, force: true)
                 NSApp.activate()
                 loadAccounts(checkSignIns: true)
@@ -1361,14 +1366,22 @@ final class AppStore: ObservableObject {
     }
 
     /// One Google Calendar per signed-in account; the demo's own events in demo mode.
+    /// Kept between fetches, since every sync round fetches the calendar and building them reads the Keychain.
+    /// Each source's token provider refreshes its own access token. Built again when the accounts change.
+    private var calendarSourceCache: (accounts: [String], sources: [String: CalendarSource])?
+
     private func calendarSources() -> [String: CalendarSource] {
         if isDemo { return DemoData.calendarSources(accounts: accounts.map(\.email)) }
+        let emails = accounts.map(\.email).filter { !signedOutAccounts.contains($0) }
+        if let cached = calendarSourceCache, cached.accounts == emails { return cached.sources }
         let config = googleConfig
         var sources: [String: CalendarSource] = [:]
-        for email in accounts.map(\.email) where !signedOutAccounts.contains(email) {
+        for email in emails {
             guard let tokens = secrets.tokens(for: email) else { continue }
             sources[email] = GoogleCalendar(account: email, tokens: OAuthTokenProvider(email: email, tokens: tokens, config: config, store: secrets))
         }
+        // An account without tokens yet isn't cached, so it's picked up once it has them.
+        if sources.count == emails.count { calendarSourceCache = (emails, sources) }
         return sources
     }
 
@@ -1839,7 +1852,7 @@ final class AppStore: ObservableObject {
                 let made = try await writer.insert(invite)
                 let guests = invite.guestEmails.count == 1 ? invite.guestEmails[0] : "\(invite.guestEmails.count) guests"
                 showToast(invite.guestEmails.isEmpty ? "Added to your calendar" : "Invite sent to \(guests)\(made.meetLink == nil ? "" : ", with a Meet link")")
-                calendar.refresh()
+                calendar.refresh(around: calendarDay, force: true)
             } catch {
                 if case CalendarWriteError.needsPermission = error { cannotAddEvents.insert(invite.account) }
                 // Back to the sheet, so nothing typed is lost; it says what to do when it's the permission.
