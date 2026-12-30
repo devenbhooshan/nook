@@ -15,7 +15,7 @@ struct CalendarInviteTests {
         )
     }
 
-    @Test func createEventOnlyOpensTheInviteInNook() throws {
+    @Test func createEventWithGuestsOnlyOpensTheInviteInNook() throws {
         let repo = try makeRepository()
         try repo.addAccount(email: "deven@warmdogo.ai", name: "Deven")
         let opened = URLLog()
@@ -32,6 +32,7 @@ struct CalendarInviteTests {
         let line = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
         let response = try #require(server.handle(line: line))
         #expect(!response.contains("\"isError\":true"), "\(response)")
+        #expect(response.contains("\"outcome\":\"opened_for_review\"") && response.contains("\"reason\":\"has_guests\""), "\(response)")
 
         let link = try #require(opened.urls.first.flatMap(NookURL.init))
         guard case let .event(invite) = link else { Issue.record("not an event link: \(link)"); return }

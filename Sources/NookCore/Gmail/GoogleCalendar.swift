@@ -106,8 +106,8 @@ public protocol CalendarSource: Sendable {
     func events(from start: Date, to end: Date) async throws -> [CalendarEvent]
 }
 
-/// Google Calendar: the calendars you have switched on in Google Calendar, and their events. It writes only to
-/// create an invite you've sent from Nook (see `CalendarInvite.swift`).
+/// Google Calendar: the calendars you have switched on in Google Calendar, and their events. It writes to add,
+/// change and delete events (see `CalendarInvite.swift` and `CalendarEdits.swift`).
 public struct GoogleCalendar: CalendarSource {
     private let account: String
     private let transport: HTTPTransport

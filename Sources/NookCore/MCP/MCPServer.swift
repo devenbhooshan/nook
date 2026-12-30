@@ -5,8 +5,9 @@ import Foundation
 /// It speaks JSON-RPC 2.0, one message per line, over stdio, so only processes on this Mac that
 /// launch `nook-mcp` can reach it. It never opens a network port. It talks to Gmail to download a file
 /// Nook hasn't stored yet and to read and write drafts.
-/// Tools can read and search mail and write drafts. They can't send anything: a draft opens in Nook,
-/// where a person decides whether to send it.
+/// Tools can read and search mail and write drafts. They can't send mail: a draft opens in Nook, where a person
+/// decides whether to send it. They can add, change and delete the user's own calendar events, but only when no one
+/// else is on them; anything that would email a guest opens in Nook for the user to confirm.
 public final class MCPServer {
     public static let supportedProtocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"]
     static let maxBodyCharacters = 20_000
@@ -24,6 +25,8 @@ public final class MCPServer {
     public var grantedScopes: (String) -> [String]? = { _ in nil }
     /// Reads an account's calendar, for list_events.
     public var makeCalendar: (String) throws -> CalendarSource = { throw GmailError.notSignedIn($0) }
+    /// Writes to an account's calendar, for the event tools' changes that email no one.
+    public var makeCalendarWriter: (String) throws -> CalendarWriter = { throw GmailError.notSignedIn($0) }
 
     /// - Parameters:
     ///   - isEnabled: Checked on every tool call, so turning access off in Nook takes effect right away.
@@ -104,7 +107,9 @@ public final class MCPServer {
                 conversations (it accepts operators like from:, tag:, is:unread, in:sent), then get_thread to read one, and get_attachment to read a file on it. \
                 You can't send email. To help the user write, use draft_reply or compose_draft, which save a Gmail draft and open it in \
                 Nook for the user to review and send. They return a draft_id: change that draft with update_draft instead of making \
-                another one, and read it back with get_draft, which shows the user's own edits once they've saved them. list_drafts finds drafts.
+                another one, and read it back with get_draft, which shows the user's own edits once they've saved them. list_drafts finds drafts. \
+                For the calendar, list_events reads it; create_event, update_event and delete_event act right away on the user's own \
+                events with no guests, and open in Nook for the user to confirm anything that would email a guest.
                 """,
             ]
         case "ping":
@@ -142,6 +147,8 @@ public final class MCPServer {
             case "delete_draft": return toolResult(try deleteDraft(arguments))
             case "create_event": return toolResult(try createEvent(arguments))
             case "list_events": return toolResult(try listEvents(arguments))
+            case "update_event": return toolResult(try updateEvent(arguments))
+            case "delete_event": return toolResult(try deleteEvent(arguments))
             default: return toolError("Unknown tool: \(name)")
             }
         } catch let error as RPCError {
@@ -409,7 +416,7 @@ public final class MCPServer {
             ],
             "annotations": ["readOnlyHint": true, "openWorldHint": true],
         ],
-    ] + draftTools + [eventTool, listEventsTool]
+    ] + draftTools + [eventTool, listEventsTool, updateEventTool, deleteEventTool]
 }
 
 /// Where Nook keeps the MCP switch. The app writes it; `nook-mcp` reads it.

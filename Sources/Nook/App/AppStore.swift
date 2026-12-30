@@ -105,6 +105,8 @@ final class AppStore: ObservableObject {
     @Published var draftUpdate: Draft?
     /// A calendar invite an assistant prepared, open for you to check and send.
     @Published var eventInvite: EventInvite?
+    /// A change or deletion an assistant asked for on an event with guests, waiting for you to confirm it.
+    @Published var eventReview: EventReview?
     /// Accounts Google refused an event for (their sign-in predates the permission). Demo: ones set up that way.
     @Published var cannotAddEvents: Set<String> = []
     /// Bumped when a sign-in's permissions become known, so views that show them look again.
@@ -1755,6 +1757,10 @@ final class AppStore: ObservableObject {
                 return showToast("Finish what's open first, then ask again for the invite to \(invite.title).", isError: true)
             }
             eventInvite = invite
+        case let .editEvent(id, change):
+            openEventReview(id: id, change: change)
+        case let .deleteEvent(id):
+            openEventReview(id: id, change: nil)
         }
     }
 
@@ -1832,20 +1838,21 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// What writes to an account's calendar, or nil when it isn't signed in.
+    private func calendarWriter(_ account: String) -> CalendarWriter? {
+        if isDemo { return DemoData.calendarWriter }
+        guard let tokens = secrets.tokens(for: account) else { return nil }
+        return GoogleCalendar(account: account, tokens: OAuthTokenProvider(email: account, tokens: tokens, config: googleConfig, store: secrets))
+    }
+
     /// Send Invite: creates the event on the account's calendar, and Google emails the guests. The only way an
     /// invite an assistant prepared reaches anyone.
     func sendInvite(_ invite: EventInvite) {
         eventInvite = nil
         showToast("Sending the invite…")
-        let writer: CalendarWriter
-        if isDemo {
-            writer = DemoData.calendarWriter
-        } else {
-            guard let tokens = secrets.tokens(for: invite.account) else {
-                eventInvite = invite
-                return showToast("Sign in to \(invite.account) again in Settings → Accounts, then send.", isError: true)
-            }
-            writer = GoogleCalendar(account: invite.account, tokens: OAuthTokenProvider(email: invite.account, tokens: tokens, config: googleConfig, store: secrets))
+        guard let writer = calendarWriter(invite.account) else {
+            eventInvite = invite
+            return showToast("Sign in to \(invite.account) again in Settings → Accounts, then send.", isError: true)
         }
         Task {
             do {
@@ -1858,6 +1865,62 @@ final class AppStore: ObservableObject {
                 // Back to the sheet, so nothing typed is lost; it says what to do when it's the permission.
                 if eventInvite == nil, draft == nil { eventInvite = invite }
                 showToast("Couldn't send the invite: \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    /// Shows an event's change (or, with no change, its deletion) to confirm. It reads the event fresh from Google first,
+    /// so what you confirm is what's on the calendar now.
+    private func openEventReview(id: String, change: EventChange?) {
+        guard let ref = EventRef(id), account(for: ref.account) != nil else {
+            return showToast("That event isn't on a calendar in Nook.", isError: true)
+        }
+        guard eventInvite == nil, eventReview == nil, draft == nil else {
+            return showToast("Finish what's open first, then ask again.", isError: true)
+        }
+        guard let writer = calendarWriter(ref.account) else {
+            return showToast("Sign in to \(ref.account) again in Settings → Accounts, then ask again.", isError: true)
+        }
+        Task {
+            do {
+                let event = try await writer.event(id)
+                guard eventInvite == nil, eventReview == nil, draft == nil else { return }
+                eventReview = EventReview(event: event, change: change)
+                bringForward()
+            } catch {
+                showToast("Couldn't open the event: \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    /// Send Update or Delete and Notify Guests: the only way an assistant's change to an event with guests happens.
+    func confirmEventReview(_ review: EventReview) {
+        eventReview = nil
+        let event = review.event
+        guard let writer = calendarWriter(event.account) else {
+            eventReview = review
+            return showToast("Sign in to \(event.account) again in Settings → Accounts, then try again.", isError: true)
+        }
+        let guests = event.otherGuests.count == 1 ? event.otherGuests[0].displayName : "\(event.otherGuests.count) guests"
+        showToast(review.change == nil ? "Deleting \(event.title)…" : "Updating \(event.title)…")
+        Task {
+            do {
+                if let change = review.change {
+                    let updated = try await writer.update(event.id, change, notifyGuests: true)
+                    let now = updated.otherGuests.count == 1 ? updated.otherGuests[0].displayName : "\(updated.otherGuests.count) guests"
+                    showToast(updated.otherGuests.isEmpty ? "Updated \(updated.title)" : "Updated \(updated.title) and told \(now)")
+                } else {
+                    try await writer.delete(event.id, notifyGuests: true)
+                    showToast(event.otherGuests.isEmpty ? "Deleted \(event.title)" : "Deleted \(event.title) and told \(guests)")
+                }
+                calendar.refresh(around: calendarDay, force: true)
+            } catch CalendarWriteError.notFound {
+                showToast("\(event.title) isn't on the calendar anymore.", isError: true)
+                calendar.refresh(around: calendarDay, force: true)
+            } catch {
+                if case CalendarWriteError.needsPermission = error { cannotAddEvents.insert(event.account) }
+                if eventReview == nil, eventInvite == nil, draft == nil { eventReview = review }
+                showToast("Couldn't \(review.change == nil ? "delete" : "update") \(event.title): \(error.localizedDescription)", isError: true)
             }
         }
     }
@@ -2041,4 +2104,11 @@ enum CalendarScope: String, CaseIterable, Identifiable {
         case .month: "Month"
         }
     }
+}
+
+/// An event change, or deletion when `change` is nil, waiting for you to confirm it.
+struct EventReview: Identifiable {
+    let id = UUID()
+    var event: CalendarEvent
+    var change: EventChange?
 }

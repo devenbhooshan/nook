@@ -191,6 +191,18 @@ enum DemoData {
                 timeZone: zone.identifier, attendees: "greg@esri.example", notes: "Signals, leads and next steps."
             )).url)
         }
+        if let account = store.accounts.last?.email {
+            // A change and a deletion as update_event and delete_event hand them over for an event with guests.
+            let id = "\(account)/\(account)/demo-walkthrough"
+            if arguments.contains("--event-edit") {
+                let start = Calendar.current.date(bySettingHour: 16, minute: 30, second: 0, of: Date().addingTimeInterval(86_400))!
+                store.handle(NookURL.editEvent(id: id, change: EventChange(
+                    title: "Walkthrough with Greg and Priya", start: start, end: start.addingTimeInterval(45 * 60),
+                    timeZone: TimeZone.current.identifier, attendees: ["greg@esri.example", "priya@acme.dev", "sam@esri.example"]
+                )).url)
+            }
+            if arguments.contains("--event-delete") { store.handle(NookURL.deleteEvent(id: id).url) }
+        }
         if arguments.contains("--palette") { store.openPalette() }
         if arguments.contains("--wake-soon") { store.demoWakeSoon() }
         if let flag = arguments.firstIndex(of: "--alert-click"), arguments.indices.contains(flag + 1) {
@@ -584,6 +596,37 @@ private struct DemoCalendarWriter: CalendarWriter {
         print("demo: invite-sent \(json)")
         fflush(stdout)
         return CreatedEvent(link: nil, meetLink: invite.addMeet ? "https://meet.google.com/abc-defg-hij" : nil)
+    }
+
+    /// Any id reads as tomorrow's walkthrough you organize, with Greg and Priya.
+    func event(_ id: String) async throws -> CalendarEvent {
+        let account = EventRef(id)?.account ?? ""
+        let start = Calendar.current.date(bySettingHour: 15, minute: 0, second: 0, of: Date().addingTimeInterval(86_400))!
+        return CalendarEvent(
+            id: id, account: account, calendarName: "Work", title: "Walkthrough with Greg", start: start, end: start.addingTimeInterval(30 * 60),
+            joinURL: URL(string: "https://meet.google.com/abc-defg-hij"), notes: "Signals, leads and next steps.",
+            organizer: CalendarEvent.Person(email: account, isOrganizer: true, isYou: true),
+            guests: [
+                CalendarEvent.Person(email: account, response: .accepted, isOrganizer: true, isYou: true),
+                CalendarEvent.Person(email: "greg@esri.example", name: "Greg Dermond", response: .accepted),
+                CalendarEvent.Person(email: "priya@acme.dev", name: "Priya Shah", response: .needsAction),
+            ]
+        )
+    }
+
+    func update(_ id: String, _ change: EventChange, notifyGuests: Bool) async throws -> CalendarEvent {
+        print("demo: event-updated \(id) \(change.fieldNames.joined(separator: ",")) notify=\(notifyGuests)")
+        fflush(stdout)
+        var event = try await event(id)
+        if let title = change.title { event.title = title }
+        if let start = change.start { event.start = start }
+        if let end = change.end { event.end = end }
+        return event
+    }
+
+    func delete(_ id: String, notifyGuests: Bool) async throws {
+        print("demo: event-deleted \(id) notify=\(notifyGuests)")
+        fflush(stdout)
     }
 }
 

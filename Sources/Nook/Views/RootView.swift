@@ -87,6 +87,11 @@ struct RootView: View {
                 EventInviteView(invite: invite)
             }
         }
+        .background {
+            Color.clear.sheet(item: $store.eventReview) { review in
+                EventReviewView(review: review)
+            }
+        }
         .background(WindowReader { store.attach(to: $0) })
         .tint(Theme.accent)
         .onAppear {
